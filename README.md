@@ -155,9 +155,9 @@ before the emulator will run.
 ## Accuracy and testing
 
 ```sh
-make test        # 981 checks, fast unit suites (~2 s)
-make test-slow   # 69 checks, DOS/serial integration (~80 s)
-make test-cpu    # Wolfgang Lorenz 6502/6510 conformance (~10 min)
+make test        # fast unit suites (a few seconds)
+make test-slow   # DOS/serial integration (a few minutes)
+make test-cpu    # Wolfgang Lorenz 6502/6510 conformance (about 10 minutes)
 ```
 
 - **Lorenz suite**: 236 tests pass. The run stops at `TRAP16`; the remaining

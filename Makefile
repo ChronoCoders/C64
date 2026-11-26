@@ -20,7 +20,7 @@ endif
 
 CFLAGS = $(CSTD) $(WARN) $(OPT) $(DEBUG_DEF)
 # The Lorenz conformance runner always builds at -O2, regardless of MODE: it is a
-# long batch job, never stepped in a debugger, and -O2 roughly halves its runtime.
+# long batch job, never stepped in a debugger.
 LORENZ_CFLAGS = $(CSTD) $(WARN) -O2
 
 # SDL2 is linked into the emulator binary only; the Lorenz test runner stays
@@ -78,9 +78,9 @@ build/test-%: test/%_test.c test/test.h $(CORE_SRC) $(HEADERS)
 
 # Three test targets, split by speed. `make test` is the fast inner loop (seconds):
 # every unit suite plus the fast group of the drive and iec suites. `make test-slow`
-# runs their slow group (DOS/serial integration, ~80s). `make test-cpu` runs the
-# Wolfgang Lorenz CPU-conformance suite (~14min). The union of test + test-slow is
-# the full unit suite (~1030 checks); test-cpu is separate (the Lorenz count is
+# runs their slow group (DOS/serial integration, a few minutes). `make test-cpu` runs
+# the Wolfgang Lorenz CPU-conformance suite (about 10 minutes). The union of test +
+# test-slow is the full unit suite; test-cpu is separate (the Lorenz count is
 # reported inline, not folded into that total).
 SLOW_BINS = build/test-drive build/test-iec
 
@@ -112,10 +112,10 @@ test: $(UNIT_BINS)
 	if [ $$nochecks -ne 0 ]; then echo "RESULT: no checks ran, nothing was verified"; exit 1; fi; \
 	echo "RESULT: all fast unit suites passed"
 
-# Wolfgang Lorenz 6502/6510 CPU-conformance suite. Slow (~14min); kept out of the fast
-# `make test` loop. The runner emits one canonical result on stdout; the C gate parses
-# it strictly and compares it to the checked-in baseline. A failing runner (nonzero
-# exit) or a frontier that does not match the baseline fails this target.
+# Wolfgang Lorenz 6502/6510 CPU-conformance suite. Slow (about 10 minutes); kept out
+# of the fast `make test` loop. The runner emits one canonical result on stdout; the C
+# gate parses it strictly and compares it to the checked-in baseline. A failing runner
+# (nonzero exit) or a frontier that does not match the baseline fails this target.
 test-cpu: $(TEST_BIN) $(LORENZ_GATE)
 	@echo "======== lorenz (CPU conformance) ========"; \
 	out=build/lorenz-result.txt; \
