@@ -44,10 +44,7 @@ static void build_synth_rom(const char *path) {
     for (unsigned i = 0; i < sizeof(prog); i++) { rom[i] = prog[i]; }
     rom[0x3FFC] = 0x00;
     rom[0x3FFD] = 0xC0;  // reset vector -> $C000
-    FILE *f = fopen(path, "wb");
-    if (f == NULL) { return; }  // absent file makes the load fail loudly, not crash
-    fwrite(rom, 1, sizeof(rom), f);
-    fclose(f);
+    test_write_fixture(path, rom, sizeof rom, "synthetic drive ROM is written");
 }
 
 // ---- Synthetic-ROM tests (run without the copyrighted rom/1541.rom) --------
@@ -248,22 +245,17 @@ static void test_d64_error_info_variant(void) {
 
     // disk_mount() reads from a file and has its own length check; cover both sizes.
     const char *pe = "build/errinfo_test.d64";
-    FILE *f = fopen(pe, "wb");
-    if (f != NULL) {
-        fwrite(img, 1u, D64_ERR_SIZE, f);
-        fclose(f);
-        CHECK_EQ(disk_mount(pe) ? 1 : 0, 1, "175531-byte .d64 mounts from a file");
-        remove(pe);
-    }
+    test_write_fixture(pe, img, sizeof img, "175531-byte .d64 file is written");
+    CHECK_EQ(disk_mount(pe) ? 1 : 0, 1, "175531-byte .d64 mounts from a file");
+    CHECK(remove(pe) == 0, "175531-byte .d64 file is removed");
+
+    static uint8_t longer[D64_ERR_SIZE + 1u];  // one byte too many: neither valid size
+    memcpy(longer, img, sizeof img);
+    longer[D64_ERR_SIZE] = 0;
     const char *pl = "build/errinfo_long.d64";
-    f = fopen(pl, "wb");
-    if (f != NULL) {
-        fwrite(img, 1u, D64_ERR_SIZE, f);
-        fputc(0, f);  // one byte too many: neither valid size
-        fclose(f);
-        CHECK_EQ(disk_mount(pl) ? 1 : 0, 0, "175532-byte file is rejected from a file");
-        remove(pl);
-    }
+    test_write_fixture(pl, longer, sizeof longer, "175532-byte file is written");
+    CHECK_EQ(disk_mount(pl) ? 1 : 0, 0, "175532-byte file is rejected from a file");
+    CHECK(remove(pl) == 0, "175532-byte file is removed");
 }
 
 static void motor_on(void) {
@@ -717,6 +709,9 @@ static void test_bam_after_save(void) {
 static void test_writeback(void) {
     if (!roms_present()) { SKIP("write-back", "C64 or 1541 ROM absent"); return; }
     const char *path = "build/wb_test.d64";
+    const char *tmp = "build/wb_test.d64.tmp";
+    CHECK(remove(path) == 0 || errno == ENOENT, "write-back: no stale image file");
+    CHECK(remove(tmp) == 0 || errno == ENOENT, "write-back: no stale temp file");
 
     // An in-memory mount has no path: write-back must refuse.
     ensure_golden();
@@ -724,9 +719,7 @@ static void test_writeback(void) {
     CHECK(!disk_writeback(), "write-back refuses an image mounted without a path");
 
     // Lay the DOS-formatted golden image down as a file, mount it cleanly, save.
-    FILE *f = fopen(path, "wb");
-    CHECK(f != NULL, "temp .d64 opens for writing");
-    if (f) { fwrite(g_golden, 1u, D64_STD_SIZE, f); fclose(f); }
+    test_write_fixture(path, g_golden, D64_STD_SIZE, "the golden .d64 is written");
     mem_init(); cpu_init(); vic_init(); cia_init(); sid_init();
     mem_load_rom(ROM_KERNAL, "rom/kernal.rom");
     mem_load_rom(ROM_BASIC, "rom/basic.rom");
@@ -750,7 +743,8 @@ static void test_writeback(void) {
     FILE *g = fopen(path, "rb");
     CHECK(g != NULL, "written .d64 reopens");
     size_t got = g ? fread(reread, 1u, D64_STD_SIZE, g) : 0;
-    if (g) { fclose(g); }
+    CHECK(g != NULL && ferror(g) == 0, "written .d64 reads back without error");
+    CHECK(g == NULL || fclose(g) == 0, "written .d64 closes after reading");
     CHECK_EQ((int)got, D64_STD_SIZE, "written .d64 is a full 174848-byte image");
     unsigned dblk = d64_off(ft, fs);
     CHECK_EQ(reread[dblk + 2], 0x00u, "file load address low in the block ($C200 -> $00)");
@@ -760,6 +754,9 @@ static void test_writeback(void) {
         if (reread[dblk + 4u + i] != (uint8_t)(0xA0u + i)) { match = 0; }
     }
     CHECK_EQ(match, 1, "the saved program bytes are in the written .d64 file");
+    CHECK(test_sibling_tmp_absent(path), "write-back leaves no temp file");
+    CHECK(remove(path) == 0, "write-back: the image file is removed");
+    disk_unmount();
 }
 
 // The BAM is actually searched: fill the directory-adjacent track 17 (and more) with
@@ -822,20 +819,19 @@ static void test_mount_rejects_overlong_path(void) {
 }
 
 // A writeback that cannot complete must leave the on-disk original byte-identical.
-// The failure is forced by occupying the sibling temp target (mount_path + ".tmp")
-// with a directory, so the temp file cannot be opened and the destination is never
-// touched. The post-open branches (short write, flush/sync/close/rename failure) are
-// not forced here: none can be triggered portably without elevated privileges or a
-// test seam.
+// Here the failure is forced by occupying the sibling temp target (mount_path +
+// ".tmp") with a directory, so the temp file cannot be opened and the destination is
+// never touched. The rename failure is forced by
+// test_writeback_rename_failure_preserves_destination. A short write could be forced
+// on POSIX with RLIMIT_FSIZE, as snapshot_test does; it, and flush, sync and close
+// failures, are not forced in this suite.
 static void test_writeback_preserves_original_on_failure(void) {
     const char *path = "build/wb_fail.d64";
     const char *tmp = "build/wb_fail.d64.tmp";
 
     static uint8_t seed[D64_STD_SIZE];
     memset(seed, 0, sizeof seed);
-    FILE *f = fopen(path, "wb");
-    CHECK(f != NULL, "seed image opens for writing");
-    if (f) { fwrite(seed, 1u, D64_STD_SIZE, f); fclose(f); }
+    test_write_fixture(path, seed, sizeof seed, "seed image is written");
 
     CHECK(disk_mount(path), "the seed .d64 mounts cleanly");
 
@@ -843,21 +839,20 @@ static void test_writeback_preserves_original_on_failure(void) {
     // would overwrite, so surviving it byte-for-byte proves non-destruction.
     static uint8_t orig[D64_STD_SIZE];
     memset(orig, 0xE5, sizeof orig);
-    f = fopen(path, "wb");
-    CHECK(f != NULL, "original content is laid on disk");
-    if (f) { fwrite(orig, 1u, D64_STD_SIZE, f); fclose(f); }
+    test_write_fixture(path, orig, sizeof orig, "original content is laid on disk");
 
-    TEST_RMDIR(tmp);
-    remove(tmp);
+    CHECK(TEST_RMDIR(tmp) == 0 || errno == ENOENT, "no stale temp directory");
+    CHECK(remove(tmp) == 0 || errno == ENOENT, "no stale temp file");
     CHECK_EQ(TEST_MKDIR(tmp), 0, "occupy the temp file name with a directory");
 
     CHECK_EQ(disk_writeback() ? 1 : 0, 0, "writeback fails when the temp file cannot be created");
 
     static uint8_t reread[D64_STD_SIZE];
-    f = fopen(path, "rb");
+    FILE *f = fopen(path, "rb");
     size_t got = f ? fread(reread, 1u, sizeof reread, f) : 0;
     int past_end = f ? fgetc(f) : 0;
-    if (f) { fclose(f); }
+    CHECK(f != NULL && ferror(f) == 0, "the original file reads back without error");
+    CHECK(f == NULL || fclose(f) == 0, "the original file closes after reading");
     CHECK_EQ((int)got, D64_STD_SIZE, "the original file is still a full 174848-byte image");
     CHECK_EQ(past_end, EOF, "the original file is no longer than before");
     int identical = 1;
@@ -866,8 +861,51 @@ static void test_writeback_preserves_original_on_failure(void) {
     }
     CHECK_EQ(identical, 1, "the original file survives the failed writeback byte-identical");
 
-    TEST_RMDIR(tmp);
-    remove(path);
+    CHECK(TEST_RMDIR(tmp) == 0, "the temp directory is removed");
+    CHECK(remove(path) == 0, "the original file is removed");
+    disk_unmount();
+}
+
+// The rename failure branch: after mounting, the image path is replaced by a non-empty
+// directory, so the temp file is written and the replace (rename, or MoveFileExA on
+// Windows) fails. The writeback must return false, leave the directory and its one
+// file as they were, and remove its temp file.
+static void test_writeback_rename_failure_preserves_destination(void) {
+    const char *path = "build/wb_rename.d64";
+    const char *inner = "build/wb_rename.d64/keep.txt";
+    const char *tmp = "build/wb_rename.d64.tmp";
+    const uint8_t kept[] = {'k', 'e', 'p', 't'};
+    CHECK(remove(inner) == 0 || errno == ENOENT, "rename: no stale inner file");
+    CHECK(TEST_RMDIR(path) == 0 || errno == ENOENT || errno == ENOTDIR,
+          "rename: no stale directory at the image path");
+    CHECK(remove(path) == 0 || errno == ENOENT, "rename: no stale image file");
+    CHECK(remove(tmp) == 0 || errno == ENOENT, "rename: no stale temp file");
+
+    static uint8_t seed[D64_STD_SIZE];
+    memset(seed, 0, sizeof seed);
+    test_write_fixture(path, seed, sizeof seed, "rename: seed image is written");
+    CHECK(disk_mount(path), "rename: the seed .d64 mounts cleanly");
+
+    CHECK(remove(path) == 0, "rename: the image file is removed after mounting");
+    CHECK(TEST_MKDIR(path) == 0, "rename: a directory takes the image path");
+    test_write_fixture(inner, kept, sizeof kept,
+                       "rename: the directory's file is written");
+
+    CHECK(!disk_writeback(), "rename: writeback onto a directory returns false");
+    CHECK(test_sibling_tmp_absent(path),
+          "rename: the failed writeback leaves no temp file");
+
+    uint8_t back[16];
+    FILE *f = fopen(inner, "rb");
+    size_t got = f ? fread(back, 1u, sizeof back, f) : 0;
+    CHECK(f != NULL && ferror(f) == 0, "rename: the directory's file reads back");
+    CHECK(f == NULL || fclose(f) == 0, "rename: the directory's file closes");
+    CHECK(got == sizeof kept && memcmp(back, kept, sizeof kept) == 0,
+          "rename: the directory's file is unchanged");
+    CHECK(remove(inner) == 0, "rename: the directory's file is removed");
+    // rmdir succeeds only on an empty directory, so the failed writeback added nothing.
+    CHECK(TEST_RMDIR(path) == 0, "rename: the directory held nothing else");
+    disk_unmount();
 }
 
 // C64-004 control: a mount call that fails validation must not eject the disk already
@@ -958,7 +996,7 @@ static void test_failed_path_mount_keeps_prior_disk(void) {
     CHECK(disk_mount_image(d1, sizeof d1), "C64-004B fixture: D1 re-mounts for arm B");
     CHECK(disk_read_sector(1u, 0u, r1), "C64-004B fixture: R1 re-read for arm B");
     const char *tmp = "build/c64_c004b_oversized.d64";
-    remove(tmp);
+    CHECK(remove(tmp) == 0 || errno == ENOENT, "C64-004B arm B: no stale candidate");
     bool wrote = false;
     FILE *tf = fopen(tmp, "wb");
     if (tf) {
@@ -981,7 +1019,7 @@ static void test_failed_path_mount_keeps_prior_disk(void) {
         CHECK(disk_read_sector(1u, 0u, after), "C64-004B arm B: D1 still readable after a rejected oversized mount");
         CHECK(memcmp(after, r1, sizeof r1) == 0, "C64-004B arm B: mounted disk unchanged, no candidate bytes leaked into sector");
     }
-    remove(tmp);
+    CHECK(remove(tmp) == 0, "C64-004B arm B: the candidate file is removed");
     disk_unmount();
 }
 
@@ -1003,6 +1041,7 @@ static void drive_fast(const char *synth) {
     test_d64_error_info_variant();
     test_mount_rejects_overlong_path();
     test_writeback_preserves_original_on_failure();
+    test_writeback_rename_failure_preserves_destination();
     test_failed_remount_keeps_prior_disk();
     test_failed_path_mount_keeps_prior_disk();
 }
@@ -1024,17 +1063,18 @@ static void drive_slow(void) {
 // `make test` stay fast; `make test-slow` runs the integration group. The union
 // is the same set of checks as running with no argument. Each group prints its
 // name first; CMakeLists.txt fails the "fast" test if the slow group's line appears.
+// Only the fast group uses the synthetic ROM, so it is built and removed around that
+// group alone, and a fast and a slow run never share the file.
 int main(int argc, char **argv) {
     const char *mode = (argc > 1) ? argv[1] : "all";
     TEST_BEGIN("drive");
-    const char *synth = "build/synth1541_dt.rom";
-    build_synth_rom(synth);
-    if (strcmp(mode, "slow") == 0) {
-        drive_slow();
-    } else if (strcmp(mode, "fast") == 0) {
+    if (strcmp(mode, "slow") != 0) {
+        const char *synth = "build/synth1541_dt.rom";
+        build_synth_rom(synth);
         drive_fast(synth);
-    } else {
-        drive_fast(synth);
+        CHECK(remove(synth) == 0, "synthetic drive ROM is removed");
+    }
+    if (strcmp(mode, "fast") != 0) {
         drive_slow();
     }
     return TEST_SUMMARY("drive");

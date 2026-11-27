@@ -4,6 +4,8 @@
 #ifndef TEST_H
 #define TEST_H
 
+#include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -84,5 +86,33 @@ static int test_summary(const char *suite) {
     return test_fail == 0 ? 0 : 1;
 }
 #define TEST_SUMMARY(suite) test_summary(suite)
+
+// Write len bytes of buf to path; a failed open, write or close fails the check.
+static inline void test_write_fixture(const char *path, const void *buf, size_t len,
+                                      const char *name) {
+    FILE *f = fopen(path, "wb");
+    bool ok = f != NULL;
+    if (ok) {
+        ok = fwrite(buf, 1u, len, f) == len;
+        ok = fclose(f) == 0 && ok;
+    }
+    CHECK(ok, name);
+}
+
+// True only when "<path>.tmp", the sibling that snapshot_save and disk_writeback write
+// before replacing path, does not exist.
+static inline bool test_sibling_tmp_absent(const char *path) {
+    char tmp[256];
+    int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (n < 0 || (size_t)n >= sizeof tmp) {
+        return false;
+    }
+    FILE *f = fopen(tmp, "rb");
+    if (f == NULL) {
+        return errno == ENOENT;
+    }
+    CHECK(fclose(f) == 0, "sibling temp probe closes");
+    return false;
+}
 
 #endif // TEST_H

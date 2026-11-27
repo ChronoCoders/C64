@@ -309,21 +309,6 @@ static uint64_t fnv1a(const uint8_t *b, long n) {
     return h;
 }
 
-// True only when "<path>.tmp", the sibling snapshot_save writes first, does not exist.
-static bool sibling_tmp_absent(const char *path) {
-    char tmp[256];
-    int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (n < 0 || (size_t)n >= sizeof tmp) {
-        return false;
-    }
-    FILE *f = fopen(tmp, "rb");
-    if (f == NULL) {
-        return errno == ENOENT;
-    }
-    CHECK(fclose(f) == 0, "sibling temp probe closes");
-    return false;
-}
-
 static long read_all(const char *p, uint8_t *buf, long cap) {
     FILE *f = fopen(p, "rb");
     if (!f) {
@@ -427,7 +412,8 @@ static void test_failed_save_preserves_existing_file(void) {
     c002_restore(&old, oldsig);
 
     CHECK(!save_ok, "C64-002: save under a zero file-size limit returns false");
-    CHECK(sibling_tmp_absent(path), "C64-002: the failed save leaves no <path>.tmp");
+    CHECK(test_sibling_tmp_absent(path),
+          "C64-002: the failed save leaves no temp file");
 
     long an = read_all(path, after, sizeof after);
     uint64_t ah = fnv1a(after, an < 0 ? 0 : an);
@@ -464,7 +450,7 @@ static void test_failed_replace_preserves_destination(void) {
 
     init_machine();
     CHECK(!snapshot_save(dir), "replace: a save onto a directory returns false");
-    CHECK(sibling_tmp_absent(dir), "replace: the failed save leaves no <path>.tmp");
+    CHECK(test_sibling_tmp_absent(dir), "replace: the failed save leaves no temp file");
 
     uint8_t back[16];
     long n = read_all(inner, back, sizeof back);

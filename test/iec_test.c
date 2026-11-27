@@ -24,10 +24,7 @@ static void build_min_rom(const char *path) {
     for (int i = 0; i < 0x4000; i++) { rom[i] = 0; }
     rom[0] = 0x4C; rom[1] = 0x00; rom[2] = 0xC0;  // $C000: JMP $C000
     rom[0x3FFC] = 0x00; rom[0x3FFD] = 0xC0;
-    FILE *f = fopen(path, "wb");
-    if (f == NULL) { return; }  // absent file makes the load fail loudly, not crash
-    fwrite(rom, 1, sizeof(rom), f);
-    fclose(f);
+    test_write_fixture(path, rom, sizeof rom, "synthetic IEC ROM is written");
 }
 
 // Wired-AND: a line is low if either side pulls it, high only if neither does. The
@@ -224,18 +221,18 @@ static void iec_slow(void) {
 
 // argv[1] selects "fast", "slow", or (default) "all"; union equals the full set.
 // Each group prints its name first; CMakeLists.txt fails the "fast" test if the
-// slow group's line appears.
+// slow group's line appears. Only the fast group uses the synthetic ROM, so it is
+// built and removed around that group alone.
 int main(int argc, char **argv) {
     const char *mode = (argc > 1) ? argv[1] : "all";
     TEST_BEGIN("iec");
-    const char *synth = "build/synth_iec.rom";
-    build_min_rom(synth);
-    if (strcmp(mode, "slow") == 0) {
-        iec_slow();
-    } else if (strcmp(mode, "fast") == 0) {
+    if (strcmp(mode, "slow") != 0) {
+        const char *synth = "build/synth_iec.rom";
+        build_min_rom(synth);
         iec_fast(synth);
-    } else {
-        iec_fast(synth);
+        CHECK(remove(synth) == 0, "synthetic IEC ROM is removed");
+    }
+    if (strcmp(mode, "fast") != 0) {
         iec_slow();
     }
     return TEST_SUMMARY("iec");
