@@ -114,8 +114,11 @@ target_include_directories(lorenz-runner PRIVATE src test)
 # Note: the Makefile remains the canonical Linux dev gate. The sanitizer, coverage,
 # valgrind and fuzz targets (make test-asan / coverage / valgrind / fuzz) stay
 # there: they depend on gcc/clang/valgrind tooling with no portable equivalent and
-# are not reimplemented here. This file covers the portable build plus the three
-# test tiers (make test / test-slow / test-cpu) via CTest.
+# are not reimplemented here. This file covers the portable build plus two test
+# tiers via CTest, the fast groups (make test) and the slow groups (make test-slow).
+# The Lorenz tier (make test-cpu) runs only through the Makefile: it needs the
+# lorenz-gate binary to check the runner against its baseline, and this file does
+# not build lorenz-gate or register that check.
 if(C64_BUILD_TESTS)
   enable_testing()
 

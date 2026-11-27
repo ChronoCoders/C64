@@ -4,8 +4,9 @@ Two build paths:
 
 - **Makefile** (Linux): the canonical dev build and full gate (`make`, `make test`,
   `test-slow`, `test-cpu`, `test-asan`, `coverage`, `valgrind`, `fuzz`). Unchanged.
-- **CMake** (Linux, Windows): the portable build plus the three test tiers
-  (`make test` / `test-slow` / `test-cpu` equivalents) via CTest. The sanitizer,
+- **CMake** (Linux, Windows): the portable build plus the fast and slow test tiers
+  (`make test` / `test-slow` equivalents) via CTest. `test-cpu` (Lorenz) runs only
+  through the Makefile. The sanitizer,
   coverage, valgrind and fuzz targets stay in the Makefile; they are Linux-only.
   It targets gcc and MinGW-w64 gcc only; the MSVC and macOS paths were removed, so
   the warning flags and toolchain assumptions match the two verified platforms.
