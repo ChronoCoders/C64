@@ -3,8 +3,10 @@
 // The byte-identical resume verification (a running game snapshotted and resumed)
 // lives in the local acceptance harness, since it needs game disks; this suite is
 // ROM-free and gates the format logic.
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "test.h"
 #include "bus.h"
@@ -294,6 +296,33 @@ static long read_all(const char *p, uint8_t *buf, long cap) {
     return n;
 }
 
+#define C002_NAME "C64-002 invariant: a failed save preserves the existing file"
+
+#if C002_CAN_INJECT
+// A setup call that fails means the failure was never injected, so no result is
+// produced from it.
+static void c002_skip(const char *call) {
+    char why[160];
+    snprintf(why, sizeof why, "%s failed (%s), so the save failure cannot be injected", call,
+             strerror(errno));
+    SKIP(C002_NAME, why);
+}
+
+// A limit that cannot be restored leaves every later write in this process failing,
+// including this suite's own output, so the run stops as a harness failure (exit 3)
+// instead of reporting results it can no longer write. SIGXFSZ stays ignored when the
+// limit restore fails, so the attempt to say why does not kill the process.
+static void c002_restore(const struct rlimit *old, void (*oldsig)(int)) {
+    if (setrlimit(RLIMIT_FSIZE, old) != 0 || signal(SIGXFSZ, oldsig) == SIG_ERR) {
+        fprintf(stderr,
+                "snapshot: C64-002 harness could not restore the file-size limit or the "
+                "SIGXFSZ handler (%s); stopping\n",
+                strerror(errno));
+        exit(3);
+    }
+}
+#endif
+
 static void test_failed_save_preserves_existing_file(void) {
 #if C002_CAN_INJECT
     const char *path = "/tmp/c64_snap_c002.snap";
@@ -322,15 +351,33 @@ static void test_failed_save_preserves_existing_file(void) {
     // The machine still holds S2. Make snapshot_save(path) fail after fopen(wb) has
     // truncated the destination: a zero file-size limit permits the open and truncate
     // but fails the write with EFBIG (SIGXFSZ ignored so the process is not killed).
-    struct rlimit old, lim;
-    getrlimit(RLIMIT_FSIZE, &old);
-    lim = old;
-    lim.rlim_cur = 0;
+    // Zeroed so that a getrlimit failure nobody checked restores a zero limit and kills
+    // the run on its next write, instead of restoring whatever was on the stack.
+    struct rlimit old = {0};
+    if (getrlimit(RLIMIT_FSIZE, &old) != 0) {
+        c002_skip("getrlimit(RLIMIT_FSIZE)");
+        remove(path);
+        remove(scratch);
+        return;
+    }
     void (*oldsig)(int) = signal(SIGXFSZ, SIG_IGN);
-    setrlimit(RLIMIT_FSIZE, &lim);
+    if (oldsig == SIG_ERR) {
+        c002_skip("signal(SIGXFSZ, SIG_IGN)");
+        remove(path);
+        remove(scratch);
+        return;
+    }
+    struct rlimit lim = old;
+    lim.rlim_cur = 0;
+    if (setrlimit(RLIMIT_FSIZE, &lim) != 0) {
+        c002_skip("setrlimit(RLIMIT_FSIZE, 0)");
+        c002_restore(&old, oldsig);
+        remove(path);
+        remove(scratch);
+        return;
+    }
     bool save_ok = snapshot_save(path);
-    setrlimit(RLIMIT_FSIZE, &old);
-    signal(SIGXFSZ, oldsig);
+    c002_restore(&old, oldsig);
 
     CHECK(!save_ok, "C64-002: save under a zero file-size limit returns false");
 
@@ -342,8 +389,7 @@ static void test_failed_save_preserves_existing_file(void) {
     remove(path);
     remove(scratch);
 #else
-    SKIP("C64-002 invariant: a failed save preserves the existing file",
-         "failure injection needs POSIX RLIMIT_FSIZE, unavailable on this platform");
+    SKIP(C002_NAME, "failure injection needs POSIX RLIMIT_FSIZE, unavailable on this platform");
 #endif
 }
 
