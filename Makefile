@@ -213,8 +213,10 @@ test-asan: $(ASAN_BINS)
 # headless full-machine run for main.c and host.c. The debug suite needs the bus
 # hooks, so it links a second core built with DEBUG_TOOLS=1, as in `make test`, and
 # its debug.c coverage is reported on a line of its own. A compile or link failure
-# stops the target. A suite that runs and fails is reported with its exit status and
-# does not stop the report; `make test` is the pass or fail gate. The Lorenz runner is
+# stops the target. A suite or the headless run that exits non-zero is reported with
+# its exit status, the full report is still printed, and the target then exits
+# non-zero. Without SDL the headless run is reported as skipped, which does not fail
+# the target. The Lorenz runner is
 # NOT included: under coverage instrumentation it is too slow to finish in a usable
 # time, so cpu6502 coverage here reflects the unit suites and the KERNAL boot only,
 # not the far larger opcode coverage Lorenz exercises in `make test`.
@@ -240,14 +242,18 @@ coverage:
 	  ./$(COV_DIR)/cov-$$t > $(COV_DIR)/$$t.log 2>&1; ec=$$?; \
 	  s=$$(grep "^$$t: .* passed," $(COV_DIR)/$$t.log | tail -1); \
 	  printf "  %-12s exit %d  %s\n" "$$t" $$ec "$${s:-no summary line}"; \
+	  if [ $$ec -ne 0 ]; then echo $$t >> $(COV_DIR)/failed-suites; fi; \
 	done
 	@if command -v sdl2-config >/dev/null 2>&1; then \
 	  for f in $$(ls src/*.c | xargs -n1 basename | sed 's/\.c$$//'); do \
 	    $(CC) $(COV_CFLAGS) -Isrc $(SDL_CFLAGS) -c src/$$f.c -o $(COV_FULL_DIR)/$$f.o || exit 1; done; \
 	  $(CC) $(COV_CFLAGS) $(COV_FULL_DIR)/*.o -o $(COV_FULL_DIR)/cov-c64 $(SDL_LIBS) \
 	    || { echo "FAIL: coverage build of the emulator did not link"; exit 1; }; \
-	  ./$(COV_FULL_DIR)/cov-c64 --headless >/dev/null 2>&1; \
-	  printf "  %-12s exit %d\n" "headless run" $$?; \
+	  ./$(COV_FULL_DIR)/cov-c64 --headless >/dev/null 2>&1; ec=$$?; \
+	  printf "  %-12s exit %d\n" "headless run" $$ec; \
+	  if [ $$ec -ne 0 ]; then echo headless-run >> $(COV_DIR)/failed-suites; fi; \
+	else \
+	  printf "  %-12s skipped, SDL not available\n" "headless run"; \
 	fi
 	@echo "======== line coverage (gcov) ========"
 	@for f in $(CORE_SRC); do \
@@ -259,6 +265,9 @@ coverage:
 	  l=$$(gcov -n -o $(COV_FULL_DIR) src/$$f.c 2>/dev/null | grep "Lines executed" | head -1); \
 	  printf "  %-11s %s\n" "$$f.c" "$${l:-no data (SDL not available)}"; done
 	@echo "note: coverage is what the tests execute, not proof of correctness."
+	@if [ -s $(COV_DIR)/failed-suites ]; then \
+	  echo "FAIL: suites that exited non-zero under coverage: $$(tr '\n' ' ' < $(COV_DIR)/failed-suites)"; \
+	  exit 1; fi
 
 # Bounded memory check under Valgrind: the headless run boots the KERNAL to READY,
 # attaches the 1541, and steps it to its idle loop, exercising CPU, VIC, SID, CIA,
