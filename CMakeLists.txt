@@ -34,12 +34,28 @@ if(C64_WERROR)
   add_compile_options(-Werror)
 endif()
 
+# The core source list and the unit suite list each live in one tracked file, read
+# by this file and by the Makefile, so the two builds cannot drift apart. Editing
+# either file re-runs configure. Blank lines are ignored, as the Makefile ignores
+# them; an entry with inner whitespace would split into two words there, so it is
+# rejected here.
+function(c64_read_list path out)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${path})
+  file(STRINGS ${path} entries REGEX "[^ \t\r]")
+  if(NOT entries)
+    message(FATAL_ERROR "${path} lists nothing")
+  endif()
+  foreach(e IN LISTS entries)
+    if(e MATCHES "[ \t]")
+      message(FATAL_ERROR "${path}: entry '${e}' contains whitespace")
+    endif()
+  endforeach()
+  set(${out} ${entries} PARENT_SCOPE)
+endfunction()
+
 # The emulation core: no SDL, no OS calls. Shared by the GUI binary and every
 # test. This is the portable heart; only the pieces below touch a platform.
-set(CORE_SOURCES
-  src/bus.c src/mem.c src/cpu.c src/cpu6502.c src/vic.c src/sid.c
-  src/cia.c src/drive.c src/via.c src/iec.c src/disk.c src/debug.c src/snapshot.c
-  src/fileio.c)
+c64_read_list(${CMAKE_SOURCE_DIR}/src/core_sources.txt CORE_SOURCES)
 
 add_library(c64core STATIC ${CORE_SOURCES})
 target_include_directories(c64core PUBLIC src)
@@ -107,7 +123,7 @@ if(C64_BUILD_TESTS)
   target_include_directories(c64core_dbg PUBLIC src)
   target_compile_definitions(c64core_dbg PUBLIC DEBUG_TOOLS=1)
 
-  set(UNIT_TESTS mem cpu cia sid vic drive via iec gcr debug snapshot)
+  c64_read_list(${CMAKE_SOURCE_DIR}/test/unit_suites.txt UNIT_TESTS)
   foreach(t IN LISTS UNIT_TESTS)
     add_executable(test-${t} test/${t}_test.c)
     target_include_directories(test-${t} PRIVATE src test)

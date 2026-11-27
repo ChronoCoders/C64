@@ -31,9 +31,18 @@ SDL_LIBS := $(shell sdl2-config --libs 2>/dev/null)
 SRC = $(wildcard src/*.c)
 BIN = build/c64
 
+# The core source list and the unit suite list each live in one tracked file, read
+# by this Makefile and by CMakeLists.txt, so the two builds cannot drift apart. A
+# missing file reads as empty, which would build and run nothing, so it is an error.
+CORE_SOURCES_FILE = src/core_sources.txt
+UNIT_SUITES_FILE = test/unit_suites.txt
+
 # Core objects without main.c or host.c (no SDL), shared by the test runner. The
 # drive is included so the drive suite links; the Lorenz runner does not call it.
-CORE_SRC = src/bus.c src/mem.c src/cpu.c src/cpu6502.c src/vic.c src/sid.c src/cia.c src/drive.c src/via.c src/iec.c src/disk.c src/debug.c src/snapshot.c src/fileio.c
+CORE_SRC := $(strip $(file < $(CORE_SOURCES_FILE)))
+ifeq ($(CORE_SRC),)
+$(error $(CORE_SOURCES_FILE) is missing or empty)
+endif
 # Every src header, a prerequisite of each rule that compiles src/*.c. The recipes
 # are single-shot, so a header edit rebuilds the whole artifact rather than leaving
 # it stale. test/test.h stays a separate explicit prerequisite of the test rules.
@@ -43,8 +52,11 @@ TEST_BIN = build/lorenz-runner
 LORENZ_GATE = build/lorenz-gate
 LORENZ_BASELINE = test/lorenz_baseline.txt
 
-# One durable unit-test binary per subsystem, plus the Lorenz runner.
-UNIT_TESTS = mem cpu cia sid vic drive via iec gcr debug snapshot lorenz_gate
+# One durable unit-test binary per suite.
+UNIT_TESTS := $(strip $(file < $(UNIT_SUITES_FILE)))
+ifeq ($(UNIT_TESTS),)
+$(error $(UNIT_SUITES_FILE) is missing or empty)
+endif
 UNIT_BINS = $(addprefix build/test-,$(UNIT_TESTS))
 
 all: $(BIN)
@@ -56,7 +68,7 @@ $(BIN): $(SRC) $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(SRC) -o $(BIN) $(SDL_LIBS)
 
-$(TEST_BIN): $(TEST_SRC) $(CORE_SRC) $(HEADERS)
+$(TEST_BIN): $(TEST_SRC) $(CORE_SRC) $(CORE_SOURCES_FILE) $(HEADERS)
 	@mkdir -p build
 	$(CC) $(LORENZ_CFLAGS) -Isrc $(TEST_SRC) $(CORE_SRC) -o $(TEST_BIN)
 
@@ -64,15 +76,15 @@ $(LORENZ_GATE): test/lorenz_gate.c test/lorenz_gate.h
 	@mkdir -p build
 	$(CC) $(CSTD) $(WARN) $(OPT) -Itest test/lorenz_gate.c -o $(LORENZ_GATE)
 
-build/test-lorenz_gate: test/lorenz_gate_test.c test/lorenz_gate.h test/test.h $(CORE_SRC) $(HEADERS)
+build/test-lorenz_gate: test/lorenz_gate_test.c test/lorenz_gate.h test/test.h $(CORE_SRC) $(CORE_SOURCES_FILE) $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc -Itest $< $(CORE_SRC) -o $@
 
-build/test-debug: test/debug_test.c test/test.h $(CORE_SRC) $(HEADERS)
+build/test-debug: test/debug_test.c test/test.h $(CORE_SRC) $(CORE_SOURCES_FILE) $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CSTD) $(WARN) $(OPT) -DDEBUG_TOOLS=1 -Isrc -Itest $< $(CORE_SRC) -o $@
 
-build/test-%: test/%_test.c test/test.h $(CORE_SRC) $(HEADERS)
+build/test-%: test/%_test.c test/test.h $(CORE_SRC) $(CORE_SOURCES_FILE) $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc -Itest $< $(CORE_SRC) -o $@
 
@@ -165,11 +177,11 @@ test-slow: $(SLOW_BINS)
 ASAN_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
 ASAN_BINS = $(addprefix build/asan-test-,$(UNIT_TESTS))
 
-build/asan-test-debug: test/debug_test.c test/test.h $(CORE_SRC) $(HEADERS)
+build/asan-test-debug: test/debug_test.c test/test.h $(CORE_SRC) $(CORE_SOURCES_FILE) $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CSTD) $(WARN) -O1 $(ASAN_FLAGS) -DDEBUG_TOOLS=1 -Isrc -Itest $< $(CORE_SRC) -o $@
 
-build/asan-test-%: test/%_test.c test/test.h $(CORE_SRC) $(HEADERS)
+build/asan-test-%: test/%_test.c test/test.h $(CORE_SRC) $(CORE_SOURCES_FILE) $(HEADERS)
 	@mkdir -p build
 	$(CC) $(CSTD) $(WARN) -O1 $(ASAN_FLAGS) -Isrc -Itest $< $(CORE_SRC) -o $@
 
@@ -197,35 +209,52 @@ test-asan: $(ASAN_BINS)
 	echo "RESULT: no sanitizer findings in the unit suites (incl. the KERNAL boot and host smoke)"
 
 # Line-coverage report (gcov; gcovr/lcov not required). Instruments the core once
-# so the five unit suites accumulate into one profile, plus a headless full-machine
-# run for drive.c and main.c. Prints per-file line coverage. The Lorenz runner is
+# so every suite in test/unit_suites.txt accumulates into one profile, plus a
+# headless full-machine run for main.c and host.c. The debug suite needs the bus
+# hooks, so it links a second core built with DEBUG_TOOLS=1, as in `make test`, and
+# its debug.c coverage is reported on a line of its own. A compile or link failure
+# stops the target. A suite that runs and fails is reported with its exit status and
+# does not stop the report; `make test` is the pass or fail gate. The Lorenz runner is
 # NOT included: under coverage instrumentation it is too slow to finish in a usable
 # time, so cpu6502 coverage here reflects the unit suites and the KERNAL boot only,
 # not the far larger opcode coverage Lorenz exercises in `make test`.
 COV_DIR = build/cov
+COV_DBG_DIR = build/cov/dbg
 COV_FULL_DIR = build/cov-full
-COV_CORE = bus mem cpu cpu6502 vic sid cia drive via iec disk
 COV_CFLAGS = -std=c11 --coverage -O0 -g
 
 coverage:
 	@command -v gcov >/dev/null 2>&1 || { \
 	  echo "gcov not installed. It ships with gcc: apt install gcc"; exit 1; }
-	@rm -rf $(COV_DIR) $(COV_FULL_DIR); mkdir -p $(COV_DIR) $(COV_FULL_DIR)
-	@for f in $(COV_CORE); do $(CC) $(COV_CFLAGS) -Isrc -c src/$$f.c -o $(COV_DIR)/$$f.o; done
+	@rm -rf $(COV_DIR) $(COV_FULL_DIR); mkdir -p $(COV_DIR) $(COV_DBG_DIR) $(COV_FULL_DIR)
+	@for f in $(CORE_SRC); do o=$$(basename $$f .c).o; \
+	  $(CC) $(COV_CFLAGS) -Isrc -c $$f -o $(COV_DIR)/$$o || exit 1; \
+	  $(CC) $(COV_CFLAGS) -DDEBUG_TOOLS=1 -Isrc -c $$f -o $(COV_DBG_DIR)/$$o || exit 1; \
+	done
+	@echo "======== unit suites under coverage ========"
 	@for t in $(UNIT_TESTS); do \
-	  $(CC) $(COV_CFLAGS) -Isrc -Itest test/$$t\_test.c $(COV_DIR)/*.o -o $(COV_DIR)/cov-$$t; \
-	  ./$(COV_DIR)/cov-$$t >/dev/null 2>&1 || true; \
+	  objs=$(COV_DIR); defs=; \
+	  if [ $$t = debug ]; then objs=$(COV_DBG_DIR); defs=-DDEBUG_TOOLS=1; fi; \
+	  $(CC) $(COV_CFLAGS) $$defs -Isrc -Itest test/$$t\_test.c $$objs/*.o -o $(COV_DIR)/cov-$$t \
+	    || { echo "FAIL: coverage build of suite $$t did not link"; exit 1; }; \
+	  ./$(COV_DIR)/cov-$$t > $(COV_DIR)/$$t.log 2>&1; ec=$$?; \
+	  s=$$(grep "^$$t: .* passed," $(COV_DIR)/$$t.log | tail -1); \
+	  printf "  %-12s exit %d  %s\n" "$$t" $$ec "$${s:-no summary line}"; \
 	done
 	@if command -v sdl2-config >/dev/null 2>&1; then \
 	  for f in $$(ls src/*.c | xargs -n1 basename | sed 's/\.c$$//'); do \
-	    $(CC) $(COV_CFLAGS) -Isrc $(SDL_CFLAGS) -c src/$$f.c -o $(COV_FULL_DIR)/$$f.o; done; \
-	  $(CC) $(COV_CFLAGS) $(COV_FULL_DIR)/*.o -o $(COV_FULL_DIR)/cov-c64 $(SDL_LIBS); \
-	  ./$(COV_FULL_DIR)/cov-c64 --headless >/dev/null 2>&1 || true; \
+	    $(CC) $(COV_CFLAGS) -Isrc $(SDL_CFLAGS) -c src/$$f.c -o $(COV_FULL_DIR)/$$f.o || exit 1; done; \
+	  $(CC) $(COV_CFLAGS) $(COV_FULL_DIR)/*.o -o $(COV_FULL_DIR)/cov-c64 $(SDL_LIBS) \
+	    || { echo "FAIL: coverage build of the emulator did not link"; exit 1; }; \
+	  ./$(COV_FULL_DIR)/cov-c64 --headless >/dev/null 2>&1; \
+	  printf "  %-12s exit %d\n" "headless run" $$?; \
 	fi
 	@echo "======== line coverage (gcov) ========"
-	@for f in $(COV_CORE); do \
-	  l=$$(gcov -n -o $(COV_DIR) src/$$f.c 2>/dev/null | grep "Lines executed" | head -1); \
-	  printf "  %-11s %s\n" "$$f.c" "$$l"; done
+	@for f in $(CORE_SRC); do \
+	  l=$$(gcov -n -o $(COV_DIR) $$f 2>/dev/null | grep "Lines executed" | head -1); \
+	  printf "  %-11s %s\n" "$${f#src/}" "$${l:-no data}"; done
+	@l=$$(gcov -n -o $(COV_DBG_DIR) src/debug.c 2>/dev/null | grep "Lines executed" | head -1); \
+	  printf "  %-11s %s (DEBUG_TOOLS build, debug suite)\n" "debug.c" "$${l:-no data}"
 	@for f in main host; do \
 	  l=$$(gcov -n -o $(COV_FULL_DIR) src/$$f.c 2>/dev/null | grep "Lines executed" | head -1); \
 	  printf "  %-11s %s\n" "$$f.c" "$${l:-no data (SDL not available)}"; done
