@@ -309,6 +309,21 @@ static uint64_t fnv1a(const uint8_t *b, long n) {
     return h;
 }
 
+// True only when "<path>.tmp", the sibling snapshot_save writes first, does not exist.
+static bool sibling_tmp_absent(const char *path) {
+    char tmp[256];
+    int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (n < 0 || (size_t)n >= sizeof tmp) {
+        return false;
+    }
+    FILE *f = fopen(tmp, "rb");
+    if (f == NULL) {
+        return errno == ENOENT;
+    }
+    CHECK(fclose(f) == 0, "sibling temp probe closes");
+    return false;
+}
+
 static long read_all(const char *p, uint8_t *buf, long cap) {
     FILE *f = fopen(p, "rb");
     if (!f) {
@@ -412,6 +427,7 @@ static void test_failed_save_preserves_existing_file(void) {
     c002_restore(&old, oldsig);
 
     CHECK(!save_ok, "C64-002: save under a zero file-size limit returns false");
+    CHECK(sibling_tmp_absent(path), "C64-002: the failed save leaves no <path>.tmp");
 
     long an = read_all(path, after, sizeof after);
     uint64_t ah = fnv1a(after, an < 0 ? 0 : an);
@@ -424,6 +440,42 @@ static void test_failed_save_preserves_existing_file(void) {
 #endif
 }
 
+// C64-002 replace-failure control: the destination is an existing non-empty directory,
+// so the write to <path>.tmp succeeds and the replace (rename, or MoveFileExA on
+// Windows) fails. The save must return false, leave the directory and its one file as
+// they were, and remove the temp file it wrote.
+static void test_failed_replace_preserves_destination(void) {
+    const char *dir = "build/c64_snap_replace_dir";
+    const char *inner = "build/c64_snap_replace_dir/keep.txt";
+    const char *stale_tmp = "build/c64_snap_replace_dir.tmp";
+    const char *content = "kept\n";
+    CHECK(remove(inner) == 0 || errno == ENOENT, "replace: no stale inner file");
+    CHECK(TEST_RMDIR(dir) == 0 || errno == ENOENT, "replace: no stale directory");
+    CHECK(remove(stale_tmp) == 0 || errno == ENOENT, "replace: no stale <path>.tmp");
+
+    CHECK(TEST_MKDIR(dir) == 0, "replace: destination directory is created");
+    FILE *f = fopen(inner, "wb");
+    bool written = f != NULL;
+    if (written) {
+        written = fputs(content, f) != EOF;
+        written = fclose(f) == 0 && written;
+    }
+    CHECK(written, "replace: the directory's file is written");
+
+    init_machine();
+    CHECK(!snapshot_save(dir), "replace: a save onto a directory returns false");
+    CHECK(sibling_tmp_absent(dir), "replace: the failed save leaves no <path>.tmp");
+
+    uint8_t back[16];
+    long n = read_all(inner, back, sizeof back);
+    CHECK(n == (long)strlen(content) && memcmp(back, content, strlen(content)) == 0,
+          "replace: the directory's file is unchanged");
+    CHECK(remove(inner) == 0, "replace: the directory's file is removed");
+    // rmdir succeeds only on an empty directory, so this also proves the failed save
+    // added nothing to it.
+    CHECK(TEST_RMDIR(dir) == 0, "replace: the directory held nothing else");
+}
+
 int main(void) {
     TEST_BEGIN("snapshot");
     test_round_trip_restores_all_blocks();
@@ -433,6 +485,7 @@ int main(void) {
     test_truncated_rejected();
     test_failed_load_preserves_prior_state();
     test_failed_save_preserves_existing_file();
+    test_failed_replace_preserves_destination();
     test_missing_file_rejected();
     CHECK(remove(SNAP_PATH) == 0, "snapshot fixture is removed");
     return TEST_SUMMARY("snapshot");

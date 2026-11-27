@@ -23,17 +23,6 @@
 #include "sid.h"
 #include "iec.h"
 
-#ifdef _WIN32
-#include <direct.h>
-#define TEST_MKDIR(p) _mkdir(p)
-#define TEST_RMDIR(p) _rmdir(p)
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#define TEST_MKDIR(p) mkdir((p), 0777)
-#define TEST_RMDIR(p) rmdir(p)
-#endif
-
 // A synthetic 16 KB ROM: writes a sentinel to drive RAM $0200, fills $0300-$03FF
 // with 0..255, writes a marker to $0400, then idles in a self-JMP. Reset vector
 // -> $C000. This lets the machine be exercised without the copyrighted DOS ROM.

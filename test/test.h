@@ -8,6 +8,18 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+// Directory fixtures, for suites that make a path unusable as a file.
+#ifdef _WIN32
+#include <direct.h>
+#define TEST_MKDIR(p) _mkdir(p)
+#define TEST_RMDIR(p) _rmdir(p)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define TEST_MKDIR(p) mkdir((p), 0777)
+#define TEST_RMDIR(p) rmdir(p)
+#endif
+
 static int test_pass;
 static int test_fail;
 static int test_skip;
