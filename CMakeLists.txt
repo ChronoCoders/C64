@@ -5,8 +5,9 @@
 # recipes do not apply.
 #
 #   cmake -B build && cmake --build build          # core + GUI (if SDL2) + tests
-#   ctest --test-dir build                          # unit suites (fast group)
-#   ctest --test-dir build -L slow                  # the slow integration group
+#   ctest --test-dir build                          # every group, each once
+#   ctest --test-dir build -LE slow                 # unit suites, fast groups only
+#   ctest --test-dir build -L slow                  # the slow integration groups
 #
 cmake_minimum_required(VERSION 3.16)
 project(c64 LANGUAGES C)
@@ -34,11 +35,11 @@ if(C64_WERROR)
   add_compile_options(-Werror)
 endif()
 
-# The core source list and the unit suite list each live in one tracked file, read
-# by this file and by the Makefile, so the two builds cannot drift apart. Editing
-# either file re-runs configure. Blank lines are ignored, as the Makefile ignores
-# them; an entry with inner whitespace would split into two words there, so it is
-# rejected here.
+# The core source list, the unit suite list and the slow suite list each live in one
+# tracked file, read by this file and by the Makefile, so the two builds cannot drift
+# apart. Editing any of them re-runs configure. Blank lines are ignored, as the
+# Makefile ignores them; an entry with inner whitespace would split into two words
+# there, so it is rejected here.
 function(c64_read_list path out)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${path})
   file(STRINGS ${path} entries REGEX "[^ \t\r]")
@@ -124,6 +125,13 @@ if(C64_BUILD_TESTS)
   target_compile_definitions(c64core_dbg PUBLIC DEBUG_TOOLS=1)
 
   c64_read_list(${CMAKE_SOURCE_DIR}/test/unit_suites.txt UNIT_TESTS)
+  c64_read_list(${CMAKE_SOURCE_DIR}/test/slow_suites.txt SLOW_SUITES)
+  foreach(s IN LISTS SLOW_SUITES)
+    if(NOT s IN_LIST UNIT_TESTS)
+      message(FATAL_ERROR "test/slow_suites.txt: '${s}' is not in test/unit_suites.txt")
+    endif()
+  endforeach()
+
   foreach(t IN LISTS UNIT_TESTS)
     add_executable(test-${t} test/${t}_test.c)
     target_include_directories(test-${t} PRIVATE src test)
@@ -132,13 +140,21 @@ if(C64_BUILD_TESTS)
     else()
       target_link_libraries(test-${t} PRIVATE c64core)
     endif()
-    # No argument runs the fast group; the drive and iec suites take "slow" for
-    # their DOS/serial integration group.
-    add_test(NAME ${t} COMMAND test-${t})
-    set_tests_properties(${t} PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    # A suite in test/slow_suites.txt runs every group when given no argument, so
+    # its main test takes "fast" and its slow group is registered once, below.
+    if(t IN_LIST SLOW_SUITES)
+      add_test(NAME ${t} COMMAND test-${t} fast)
+    else()
+      add_test(NAME ${t} COMMAND test-${t})
+    endif()
+    # A suite prints "group: slow" when its slow group starts. Every main test
+    # fails on that line, set outside the branch above so it still holds when a
+    # slow suite is registered without "fast".
+    set_tests_properties(${t} PROPERTIES
+      FAIL_REGULAR_EXPRESSION "group: slow" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   endforeach()
 
-  foreach(t IN ITEMS drive iec)
+  foreach(t IN LISTS SLOW_SUITES)
     add_test(NAME ${t}-slow COMMAND test-${t} slow)
     set_tests_properties(${t}-slow PROPERTIES
       LABELS slow WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

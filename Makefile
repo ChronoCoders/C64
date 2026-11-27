@@ -31,11 +31,13 @@ SDL_LIBS := $(shell sdl2-config --libs 2>/dev/null)
 SRC = $(wildcard src/*.c)
 BIN = build/c64
 
-# The core source list and the unit suite list each live in one tracked file, read
-# by this Makefile and by CMakeLists.txt, so the two builds cannot drift apart. A
-# missing file reads as empty, which would build and run nothing, so it is an error.
+# The core source list, the unit suite list and the slow suite list each live in one
+# tracked file, read by this Makefile and by CMakeLists.txt, so the two builds cannot
+# drift apart. A missing file reads as empty, which would build and run nothing, so it
+# is an error.
 CORE_SOURCES_FILE = src/core_sources.txt
 UNIT_SUITES_FILE = test/unit_suites.txt
+SLOW_SUITES_FILE = test/slow_suites.txt
 
 # Core objects without main.c or host.c (no SDL), shared by the test runner. The
 # drive is included so the drive suite links; the Lorenz runner does not call it.
@@ -58,6 +60,15 @@ ifeq ($(UNIT_TESTS),)
 $(error $(UNIT_SUITES_FILE) is missing or empty)
 endif
 UNIT_BINS = $(addprefix build/test-,$(UNIT_TESTS))
+
+# Suites with a slow group: `make test` passes them "fast", `make test-slow` "slow".
+SLOW_SUITES := $(strip $(file < $(SLOW_SUITES_FILE)))
+ifeq ($(SLOW_SUITES),)
+$(error $(SLOW_SUITES_FILE) is missing or empty)
+endif
+ifneq ($(filter-out $(UNIT_TESTS),$(SLOW_SUITES)),)
+$(error $(SLOW_SUITES_FILE) names suites not in $(UNIT_SUITES_FILE): $(filter-out $(UNIT_TESTS),$(SLOW_SUITES)))
+endif
 
 all: $(BIN)
 
@@ -89,17 +100,17 @@ build/test-%: test/%_test.c test/test.h $(CORE_SRC) $(CORE_SOURCES_FILE) $(HEADE
 	$(CC) $(CFLAGS) -Isrc -Itest $< $(CORE_SRC) -o $@
 
 # Three test targets, split by speed. `make test` is the fast inner loop (seconds):
-# every unit suite plus the fast group of the drive and iec suites. `make test-slow`
-# runs their slow group (DOS/serial integration, a few minutes). `make test-cpu` runs
-# the Wolfgang Lorenz CPU-conformance suite (about 10 minutes). The union of test +
-# test-slow is the full unit suite; test-cpu is separate (the Lorenz count is
-# reported inline, not folded into that total).
-SLOW_BINS = build/test-drive build/test-iec
+# every unit suite, with only the fast group of each suite in test/slow_suites.txt.
+# `make test-slow` runs their slow groups (DOS/serial integration, a few minutes).
+# `make test-cpu` runs the Wolfgang Lorenz CPU-conformance suite (about 10 minutes).
+# The union of test + test-slow is the full unit suite; test-cpu is separate (the
+# Lorenz count is reported inline, not folded into that total).
+SLOW_BINS = $(addprefix build/test-,$(SLOW_SUITES))
 
 test: $(UNIT_BINS)
 	@rc=0; crashed=0; crashlist=""; failed=0; faillist=""; nochecks=0; nclist=""; : > build/test.log; \
 	for t in $(UNIT_BINS); do \
-	  arg=""; case $${t##*/} in test-drive|test-iec) arg=fast;; esac; \
+	  arg=""; case " $(SLOW_SUITES) " in *" $${t##*/test-} "*) arg=fast;; esac; \
 	  if ./$$t $$arg >> build/test.log 2>&1; then :; else \
 	    ec=$$?; rc=1; \
 	    if [ $$ec -eq 2 ]; then nochecks=$$((nochecks+1)); nclist="$$nclist $${t##*/}"; \

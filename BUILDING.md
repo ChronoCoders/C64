@@ -41,7 +41,7 @@ Run `./c64` with no ROMs present for the exact filenames and sizes it expects.
 sudo apt install libsdl2-dev cmake        # or the distro equivalent
 cmake -B build
 cmake --build build -j
-ctest --test-dir build                    # unit suites (fast group)
+ctest --test-dir build                    # every group, each once
 ctest --test-dir build -L slow            # DOS/serial integration group
 ./build/c64 --disk games/some.d64         # run
 ```

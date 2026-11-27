@@ -998,6 +998,7 @@ static void test_failed_path_mount_keeps_prior_disk(void) {
 
 // Hardware-level unit checks: sub-second, no DOS command path.
 static void drive_fast(const char *synth) {
+    printf("group: fast\n");
     test_boot_from_rom_reaches_idle(synth);
     test_drive_ram_works();
     test_bus_isolation(synth);
@@ -1020,6 +1021,7 @@ static void drive_fast(const char *synth) {
 // DOS-integration checks (LOAD/SAVE/NEW/BAM/writeback through the GCR surface):
 // seconds each, tens of seconds total. Run by `make test-slow`.
 static void drive_slow(void) {
+    printf("group: slow\n");
     test_load_directory();
     test_load_program();
     test_new_directory();
@@ -1031,7 +1033,8 @@ static void drive_slow(void) {
 
 // argv[1] selects the group: "fast", "slow", or (default) "all". The split lets
 // `make test` stay fast; `make test-slow` runs the integration group. The union
-// is the same set of checks as running with no argument.
+// is the same set of checks as running with no argument. Each group prints its
+// name first; CMakeLists.txt fails the "fast" test if the slow group's line appears.
 int main(int argc, char **argv) {
     const char *mode = (argc > 1) ? argv[1] : "all";
     TEST_BEGIN("drive");

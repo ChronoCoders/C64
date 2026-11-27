@@ -209,18 +209,22 @@ static void test_clock_skew(void) {
 
 // Fast bus-level checks (no full serial transaction).
 static void iec_fast(const char *synth) {
+    printf("group: fast\n");
     test_wired_and(synth);
     test_atn_wakes_drive();
 }
 
 // Full IEC serial transactions at real bit timing: seconds each. `make test-slow`.
 static void iec_slow(void) {
+    printf("group: slow\n");
     test_status_round_trip();
     test_address_recognition();
     test_clock_skew();
 }
 
 // argv[1] selects "fast", "slow", or (default) "all"; union equals the full set.
+// Each group prints its name first; CMakeLists.txt fails the "fast" test if the
+// slow group's line appears.
 int main(int argc, char **argv) {
     const char *mode = (argc > 1) ? argv[1] : "all";
     TEST_BEGIN("iec");
