@@ -27,6 +27,28 @@ static void write_file(const char *path, const char *content) {
     }
 }
 
+#if LG_POSIX
+// The unreadable-baseline check needs a file that exists and cannot be read. chmod 0
+// does not stop root from reading. A failed fixture write leaves no file, so chmod
+// fails. An open that fails for any reason but EACCES (no free file descriptor, for
+// one) would let the gate reject the baseline for a different reason. Only EACCES on
+// open proves the precondition. Returns NULL when it holds, otherwise why it does not.
+static const char *unreadable_precondition(const char *path) {
+    if (chmod(path, 0) != 0) {
+        return "chmod 0 failed on the fixture file";
+    }
+    FILE *f = fopen(path, "rb");
+    if (f != NULL) {
+        fclose(f);
+        return "chmod 0 left the file readable (running as root?)";
+    }
+    if (errno != EACCES) {
+        return "opening the fixture failed for a reason other than permission";
+    }
+    return NULL;
+}
+#endif
+
 static void test_parser_integrity(void) {
     LgResult r;
     CHECK_EQ(lg_parse(GOOD_LINE, &r), LG_PARSE_OK, "well-formed canonical line parses");
@@ -66,8 +88,12 @@ static void test_baseline_integrity(void) {
 #if LG_POSIX
     const char *unreadable = "/tmp/lg_unreadable_baseline_qa001.txt";
     write_file(unreadable, GOOD_LINE);
-    chmod(unreadable, 0);
-    CHECK_EQ(lg_decide(GOOD_LINE, unreadable), LG_BAD_BASELINE, "unreadable baseline fails");
+    const char *why_not = unreadable_precondition(unreadable);
+    if (why_not != NULL) {
+        SKIP("unreadable baseline fails", why_not);
+    } else {
+        CHECK_EQ(lg_decide(GOOD_LINE, unreadable), LG_BAD_BASELINE, "unreadable baseline fails");
+    }
     chmod(unreadable, 0600);
     remove(unreadable);
 #else
