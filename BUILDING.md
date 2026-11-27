@@ -75,10 +75,12 @@ ctest --test-dir build
 
 The build copies `SDL2.dll` next to `c64.exe` so it runs from the build tree.
 
-Verified on this toolchain: configure and build produced **zero warnings with
-`-DC64_WERROR=ON`**, `ctest` passed **13/13** (mem, cpu, cia, sid, vic, drive, via, iec,
-gcr, debug, snapshot, plus the drive/iec slow groups) in ~57s, and `c64.exe` opened a
-window and mounted a `.d64`.
+Verified on this toolchain at commit `2172718`: a Release build (`-O2`) with
+`C64_WERROR=ON` configured and built with **zero warnings**, and `ctest` passed
+**14/14** in 38 s (mem, cpu, cia, sid, vic, drive, via, iec, gcr, debug, snapshot,
+lorenz_gate, plus the drive and iec slow groups). Two checks skip on Windows: the
+snapshot C64-002 failed-save check needs POSIX `RLIMIT_FSIZE`, and the lorenz_gate
+unreadable-baseline check needs POSIX `chmod`.
 
 - gcc 16.1.0 (Rev5, MSYS2 project)
 - cmake 4.4.0
