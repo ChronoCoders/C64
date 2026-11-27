@@ -301,14 +301,6 @@ static void test_failed_load_preserves_prior_state(void) {
 // the destination, so any failure before the replace leaves the existing file intact.
 // Injection: RLIMIT_FSIZE=0 makes the temp write fail (EFBIG) after fopen; the existing
 // file must read back byte-for-byte unchanged.
-static uint64_t fnv1a(const uint8_t *b, long n) {
-    uint64_t h = 1469598103934665603ULL;
-    for (long i = 0; i < n; i++) {
-        h = (h ^ b[i]) * 1099511628211ULL;
-    }
-    return h;
-}
-
 static long read_all(const char *p, uint8_t *buf, long cap) {
     FILE *f = fopen(p, "rb");
     if (!f) {
@@ -327,6 +319,14 @@ static long read_all(const char *p, uint8_t *buf, long cap) {
 #define C002_NAME "C64-002 invariant: a failed save preserves the existing file"
 
 #if C002_CAN_INJECT
+static uint64_t fnv1a(const uint8_t *b, long n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (long i = 0; i < n; i++) {
+        h = (h ^ b[i]) * 1099511628211ULL;
+    }
+    return h;
+}
+
 // A setup call that fails means the failure was never injected, so no result is
 // produced from it.
 static void c002_skip(const char *call) {
