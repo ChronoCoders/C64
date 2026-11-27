@@ -4,6 +4,7 @@
 // behavior the gate ships.
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include "test.h"
@@ -19,12 +20,16 @@
 #define GOOD_LINE \
     "LORENZ_RESULT passed=236 last=TRAP15 stop_reason=NO_PROGRESS stop_test=TRAP16\n"
 
+// A fixture that was not written fails here, so no check after it can pass on a
+// missing or partial file.
 static void write_file(const char *path, const char *content) {
     FILE *f = fopen(path, "wb");
-    if (f != NULL) {
-        fputs(content, f);
-        fclose(f);
+    bool ok = f != NULL;
+    if (ok) {
+        ok = fputs(content, f) != EOF;
+        ok = fclose(f) == 0 && ok;
     }
+    CHECK(ok, "fixture file is written");
 }
 
 #if LG_POSIX
@@ -39,8 +44,8 @@ static const char *unreadable_precondition(const char *path) {
     }
     FILE *f = fopen(path, "rb");
     if (f != NULL) {
-        fclose(f);
-        return "chmod 0 left the file readable (running as root?)";
+        return fclose(f) == 0 ? "chmod 0 left the file readable (running as root?)"
+                              : "chmod 0 left the file readable, and closing it failed";
     }
     if (errno != EACCES) {
         return "opening the fixture failed for a reason other than permission";
@@ -77,16 +82,16 @@ static void test_parser_integrity(void) {
 }
 
 static void test_baseline_integrity(void) {
-    CHECK_EQ(lg_decide(GOOD_LINE, "/tmp/lg_no_such_baseline_qa001.txt"), LG_BAD_BASELINE,
-             "missing baseline fails");
+    CHECK_EQ(lg_decide(GOOD_LINE, "build/lg_no_such_baseline_qa001.txt"),
+             LG_BAD_BASELINE, "missing baseline fails");
 
-    const char *malformed = "/tmp/lg_malformed_baseline_qa001.txt";
+    const char *malformed = "build/lg_malformed_baseline_qa001.txt";
     write_file(malformed, "this is not a canonical result line\n");
     CHECK_EQ(lg_decide(GOOD_LINE, malformed), LG_BAD_BASELINE, "malformed baseline fails");
-    remove(malformed);
+    CHECK(remove(malformed) == 0, "malformed fixture is removed");
 
 #if LG_POSIX
-    const char *unreadable = "/tmp/lg_unreadable_baseline_qa001.txt";
+    const char *unreadable = "build/lg_unreadable_baseline_qa001.txt";
     write_file(unreadable, GOOD_LINE);
     const char *why_not = unreadable_precondition(unreadable);
     if (why_not != NULL) {
@@ -94,15 +99,15 @@ static void test_baseline_integrity(void) {
     } else {
         CHECK_EQ(lg_decide(GOOD_LINE, unreadable), LG_BAD_BASELINE, "unreadable baseline fails");
     }
-    chmod(unreadable, 0600);
-    remove(unreadable);
+    CHECK(chmod(unreadable, 0600) == 0, "unreadable fixture regains its permissions");
+    CHECK(remove(unreadable) == 0, "unreadable fixture is removed");
 #else
     SKIP("unreadable baseline fails", "needs POSIX chmod to remove read permission");
 #endif
 }
 
 static void test_semantic(void) {
-    const char *baseline = "/tmp/lg_baseline_qa001.txt";
+    const char *baseline = "build/lg_baseline_qa001.txt";
     write_file(baseline, GOOD_LINE);
 
     CHECK_EQ(lg_decide(GOOD_LINE, baseline), LG_OK, "exact four-field match passes");
@@ -118,7 +123,7 @@ static void test_semantic(void) {
                        baseline), LG_MISMATCH, "advanced frontier fails until baseline is updated");
     CHECK_EQ(lg_decide("Tests passed: 236\nno canonical line here\n", baseline), LG_BAD_RESULT,
              "runner output with no canonical line fails");
-    remove(baseline);
+    CHECK(remove(baseline) == 0, "semantic baseline fixture is removed");
 }
 
 // QA-001 strict-parser gaps: falsification controls. Each anomalous line is measured
@@ -126,7 +131,7 @@ static void test_semantic(void) {
 // is plain decimal). Parse outcome and gate decision are asserted separately so a
 // malformed-but-accepted line is distinguished from one rejected by semantic mismatch.
 static void test_parser_gaps(void) {
-    const char *baseline = "/tmp/lg_gaps_baseline_qa001.txt";
+    const char *baseline = "build/lg_gaps_baseline_qa001.txt";
     write_file(baseline, GOOD_LINE);
     LgResult r;
 
@@ -166,7 +171,7 @@ static void test_parser_gaps(void) {
     CHECK_EQ(lg_parse(tab, &r), LG_PARSE_BAD_PASSED, "passed=<tab>236 is not plain decimal (parse)");
     CHECK_EQ(lg_decide(tab, baseline), LG_BAD_RESULT, "passed=<tab>236 is rejected (decide)");
 
-    remove(baseline);
+    CHECK(remove(baseline) == 0, "parser-gaps baseline fixture is removed");
 }
 
 // passed is a plain decimal that must fit unsigned long. The parser clears errno before
@@ -176,15 +181,21 @@ static void test_parser_gaps(void) {
 static void test_passed_range(void) {
     char max_val[64];
     char overflow_val[80];
-    snprintf(max_val, sizeof max_val, "%lu", ULONG_MAX);
-    snprintf(overflow_val, sizeof overflow_val, "%s0", max_val);
+    int n = snprintf(max_val, sizeof max_val, "%lu", ULONG_MAX);
+    CHECK(n > 0 && (size_t)n < sizeof max_val, "ULONG_MAX text fits its buffer");
+    n = snprintf(overflow_val, sizeof overflow_val, "%s0", max_val);
+    CHECK(n > 0 && (size_t)n < sizeof overflow_val, "overflow text fits its buffer");
 
     char line_max[160];
     char line_over[160];
-    snprintf(line_max, sizeof line_max,
-             "LORENZ_RESULT passed=%s last=A stop_reason=JAM stop_test=B\n", max_val);
-    snprintf(line_over, sizeof line_over,
-             "LORENZ_RESULT passed=%s last=A stop_reason=JAM stop_test=B\n", overflow_val);
+    n = snprintf(line_max, sizeof line_max,
+                 "LORENZ_RESULT passed=%s last=A stop_reason=JAM stop_test=B\n",
+                 max_val);
+    CHECK(n > 0 && (size_t)n < sizeof line_max, "ULONG_MAX line fits its buffer");
+    n = snprintf(line_over, sizeof line_over,
+                 "LORENZ_RESULT passed=%s last=A stop_reason=JAM stop_test=B\n",
+                 overflow_val);
+    CHECK(n > 0 && (size_t)n < sizeof line_over, "overflow line fits its buffer");
 
     LgResult r;
     memset(&r, 0, sizeof r);

@@ -4,6 +4,7 @@
 // lives in the local acceptance harness, since it needs game disks; this suite is
 // ROM-free and gates the format logic.
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +29,8 @@
 #define C002_CAN_INJECT 1
 #endif
 
-#define SNAP_PATH "/tmp/c64_snapshot_test.snap"
+// Fixtures live in build/, which both builds create and run the suites from.
+#define SNAP_PATH "build/c64_snapshot_test.snap"
 
 static void init_machine(void) {
     mem_init();
@@ -93,59 +95,78 @@ static void test_cpu_bus_callbacks_survive_restore(void) {
     CHECK(cpu.pc >= 0x1000u, "CPU executes after restore (callbacks intact)");
 }
 
+// Returns -1 if any step fails, so the caller's check sees the failure.
 static long file_size(const char *p) {
     FILE *f = fopen(p, "rb");
     if (!f) return -1;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fclose(f);
+    long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (fclose(f) != 0) n = -1;
     return n;
 }
+// Each fixture write fails its own check, so a check after it cannot pass on an
+// unmodified or missing file.
 static void patch_byte(const char *p, long off, uint8_t v) {
     FILE *f = fopen(p, "r+b");
-    if (!f) return;
-    fseek(f, off, SEEK_SET);
-    fputc(v, f);
-    fclose(f);
+    bool ok = f != NULL;
+    if (ok) {
+        ok = fseek(f, off, SEEK_SET) == 0 && fputc(v, f) != EOF;
+        ok = fclose(f) == 0 && ok;
+    }
+    CHECK(ok, "fixture byte is patched");
 }
+
+// Passes only when the file ends up strictly shorter than it was.
 static void truncate_to(const char *p, long len) {
-    long n = file_size(p);
-    if (n < 0) return;
     uint8_t buf[262144];
+    size_t got = 0;
     FILE *f = fopen(p, "rb");
-    size_t got = fread(buf, 1, sizeof buf, f);
-    fclose(f);
-    if ((long)got < len) len = (long)got;
-    f = fopen(p, "wb");
-    fwrite(buf, 1, (size_t)len, f);
-    fclose(f);
+    bool ok = f != NULL;
+    if (ok) {
+        got = fread(buf, 1, sizeof buf, f);
+        ok = ferror(f) == 0;
+        ok = fclose(f) == 0 && ok;
+    }
+    ok = ok && len >= 0 && (size_t)len < got;
+    if (ok) {
+        f = fopen(p, "wb");
+        ok = f != NULL;
+    }
+    if (ok) {
+        ok = fwrite(buf, 1, (size_t)len, f) == (size_t)len;
+        ok = fclose(f) == 0 && ok;
+    }
+    CHECK(ok, "fixture file is truncated");
 }
 
 static void test_bad_magic_rejected(void) {
     init_machine();
-    snapshot_save(SNAP_PATH);
+    CHECK(snapshot_save(SNAP_PATH), "save for bad-magic test");
     patch_byte(SNAP_PATH, 0, 'X');  // corrupt the magic
     CHECK_EQ(snapshot_load(SNAP_PATH), SNAP_ERR_MAGIC, "wrong magic -> SNAP_ERR_MAGIC");
 }
 
 static void test_wrong_version_rejected(void) {
     init_machine();
-    snapshot_save(SNAP_PATH);
+    CHECK(snapshot_save(SNAP_PATH), "save for wrong-version test");
     patch_byte(SNAP_PATH, 8, 0x7Fu);  // version u32 sits right after the 8-byte magic
     CHECK_EQ(snapshot_load(SNAP_PATH), SNAP_ERR_VERSION, "wrong version -> SNAP_ERR_VERSION");
 }
 
 static void test_truncated_rejected(void) {
     init_machine();
-    snapshot_save(SNAP_PATH);
+    CHECK(snapshot_save(SNAP_PATH), "save for truncation test");
     long n = file_size(SNAP_PATH);
+    CHECK(n > 0, "size of the truncation fixture is read");
+    if (n <= 0) {
+        return;
+    }
     truncate_to(SNAP_PATH, n / 2);  // cut a block in half
     SnapResult r = snapshot_load(SNAP_PATH);
     CHECK(r == SNAP_ERR_TRUNCATED || r == SNAP_ERR_LAYOUT, "truncated file rejected");
 }
 
 static void test_missing_file_rejected(void) {
-    CHECK_EQ(snapshot_load("/tmp/c64_snapshot_does_not_exist.snap"), SNAP_ERR_IO,
+    CHECK_EQ(snapshot_load("build/c64_snapshot_does_not_exist.snap"), SNAP_ERR_IO,
              "missing file -> SNAP_ERR_IO");
 }
 
@@ -200,13 +221,15 @@ static void set_state_A(void) {
 }
 
 // Walk the block framing to the DRIVE payload offset, proving the loader must consume
-// every earlier block before reaching it. Returns -1 if DRIVE is absent.
+// every earlier block before reaching it. Returns -1 if DRIVE is absent or the file
+// cannot be read.
 static long drive_payload_offset(const char *p, int *blocks_before) {
     uint8_t buf[262144];
     FILE *f = fopen(p, "rb");
     if (!f) return -1;
     size_t n = fread(buf, 1, sizeof buf, f);
-    fclose(f);
+    bool read_ok = ferror(f) == 0;
+    if (fclose(f) != 0 || !read_ok) return -1;
     size_t pos = 12u;  // 8-byte magic + u32 version
     int count = 0;
     while (pos + 5u <= n) {
@@ -292,7 +315,12 @@ static long read_all(const char *p, uint8_t *buf, long cap) {
         return -1;
     }
     long n = (long)fread(buf, 1, (size_t)cap, f);
-    fclose(f);
+    if (ferror(f) != 0) {
+        n = -1;
+    }
+    if (fclose(f) != 0) {
+        n = -1;
+    }
     return n;
 }
 
@@ -303,9 +331,16 @@ static long read_all(const char *p, uint8_t *buf, long cap) {
 // produced from it.
 static void c002_skip(const char *call) {
     char why[160];
-    snprintf(why, sizeof why, "%s failed (%s), so the save failure cannot be injected", call,
-             strerror(errno));
+    int n = snprintf(why, sizeof why,
+                     "%s failed (%s), so the save failure cannot be injected", call,
+                     strerror(errno));
+    CHECK(n >= 0 && (size_t)n < sizeof why, "C64-002 skip reason fits its buffer");
     SKIP(C002_NAME, why);
+}
+
+static void c002_cleanup(const char *path, const char *scratch) {
+    CHECK(remove(path) == 0, "C64-002 fixture S1 is removed");
+    CHECK(remove(scratch) == 0, "C64-002 fixture S2 is removed");
 }
 
 // A limit that cannot be restored leaves every later write in this process failing,
@@ -325,10 +360,10 @@ static void c002_restore(const struct rlimit *old, void (*oldsig)(int)) {
 
 static void test_failed_save_preserves_existing_file(void) {
 #if C002_CAN_INJECT
-    const char *path = "/tmp/c64_snap_c002.snap";
-    const char *scratch = "/tmp/c64_snap_c002_s2.snap";
-    remove(path);
-    remove(scratch);
+    const char *path = "build/c64_snap_c002.snap";
+    const char *scratch = "build/c64_snap_c002_s2.snap";
+    CHECK(remove(path) == 0 || errno == ENOENT, "C64-002: no stale S1 fixture");
+    CHECK(remove(scratch) == 0 || errno == ENOENT, "C64-002: no stale S2 fixture");
     static uint8_t r1[262144], s2[262144], after[262144];
 
     init_machine();
@@ -356,15 +391,13 @@ static void test_failed_save_preserves_existing_file(void) {
     struct rlimit old = {0};
     if (getrlimit(RLIMIT_FSIZE, &old) != 0) {
         c002_skip("getrlimit(RLIMIT_FSIZE)");
-        remove(path);
-        remove(scratch);
+        c002_cleanup(path, scratch);
         return;
     }
     void (*oldsig)(int) = signal(SIGXFSZ, SIG_IGN);
     if (oldsig == SIG_ERR) {
         c002_skip("signal(SIGXFSZ, SIG_IGN)");
-        remove(path);
-        remove(scratch);
+        c002_cleanup(path, scratch);
         return;
     }
     struct rlimit lim = old;
@@ -372,8 +405,7 @@ static void test_failed_save_preserves_existing_file(void) {
     if (setrlimit(RLIMIT_FSIZE, &lim) != 0) {
         c002_skip("setrlimit(RLIMIT_FSIZE, 0)");
         c002_restore(&old, oldsig);
-        remove(path);
-        remove(scratch);
+        c002_cleanup(path, scratch);
         return;
     }
     bool save_ok = snapshot_save(path);
@@ -386,8 +418,7 @@ static void test_failed_save_preserves_existing_file(void) {
     CHECK_EQ((long long)an, (long long)r1n, "C64-002 invariant: file length unchanged after a failed save");
     CHECK_EQ((long long)ah, (long long)r1h, "C64-002 invariant: file bytes unchanged after a failed save");
 
-    remove(path);
-    remove(scratch);
+    c002_cleanup(path, scratch);
 #else
     SKIP(C002_NAME, "failure injection needs POSIX RLIMIT_FSIZE, unavailable on this platform");
 #endif
@@ -403,5 +434,6 @@ int main(void) {
     test_failed_load_preserves_prior_state();
     test_failed_save_preserves_existing_file();
     test_missing_file_rejected();
+    CHECK(remove(SNAP_PATH) == 0, "snapshot fixture is removed");
     return TEST_SUMMARY("snapshot");
 }
