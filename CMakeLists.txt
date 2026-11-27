@@ -23,6 +23,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# Release matches the Makefile's release build: -O2, and no -DNDEBUG, so the assert
+# on the snapshot commit pass (src/snapshot.c) stays live in ctest and the shipped
+# binary. CMake's gcc default is "-O3 -DNDEBUG"; FORCE replaces it in build trees
+# configured before this line existed.
+set(CMAKE_C_FLAGS_RELEASE "-O2" CACHE STRING
+  "Release flags, as the Makefile's MODE=release" FORCE)
+
 option(C64_WERROR "Treat warnings as errors (project policy is zero warnings)" ON)
 option(C64_BUILD_TESTS "Build the unit suites and the Lorenz runner" ON)
 option(C64_DEBUG_TOOLS "Compile the bus-watchpoint / snapshot hooks in src/debug.c" OFF)
